@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Edgeworth Box · Bakican Ayna</title>
+<link rel="canonical" href="https://bakicanayna.github.io/edgeworth/">
+<meta name="description" content="Explore exchange economies, exact Pareto sets, and certified regions of the Edgeworth box.">
+<link rel="stylesheet" href="style.css"><script defer src="engine.js"></script><script defer src="view.js"></script></head>
+<body><main>
+<header><a href="https://bakicanayna.com/">Bakican Ayna</a><span> / </span>Exchange</header>
+<div class="title"><div><h1>Edgeworth box</h1><p>Compare preferences, inspect allocations and check where trade can improve welfare.</p></div><button id="reset">Reset example</button></div>
+<div class="layout">
+<section id="params">
+<h2>Economy</h2><label>Example<select id="preset"></select></label>
+<label class="a">Utility A<input id="a" spellcheck="false"></label>
+<label class="b">Utility B<input id="b" spellcheck="false"></label>
+<details><summary>Expression guide</summary>Use each person's own x and y. Write 2*x, x^(1/3), ln(x), exp(y), abs(x), sqrt(x), min(x,y), max(x,y). Use where(a,b,u,v) for u when a ≤ b and v otherwise. Enter coordinates as fractions or decimals.</details>
+<div class="row"><label>Total X<input id="X" value="10"></label><label>Total Y<input id="Y" value="10"></label></div>
+<label>Regional refinement<select id="depth"><option value="4">16 × 16</option><option value="5">32 × 32</option><option selected value="6">64 × 64</option><option value="7">128 × 128</option></select></label>
+<p>Only used when an exact set is unavailable.</p>
+<button class="primary" id="run">Certify whole box</button>
+<hr>
+<h2>Exchange</h2>
+<div class="row"><label>Endowment xₐ<input id="wx"></label><label>Endowment yₐ<input id="wy"></label></div>
+<div class="row"><label>Selected xₐ<input id="x"></label><label>Selected yₐ<input id="y"></label></div>
+<label>Price pₓ · pᵧ = 1 − pₓ<input id="p"></label>
+<button id="eq" disabled>Load equilibrium</button>
+</section>
+<section class="plot">
+<div class="top"><span id="badge" role="status">Computing…</span><button id="png" disabled>Save PNG</button></div>
+<canvas width="1440" height="1440" id="box" aria-label="Edgeworth box with A at bottom left and B at top right. Use coordinate fields to select points."></canvas>
+<div class="legend"><span class="eff">Efficient</span><span class="ineff">Inefficient</span><span class="unk">Unresolved</span></div>
+<p>Click to move the selected point z. Shift-click to change ω. B receives the remainder.</p>
+<div class="layers"><label><input type="checkbox" id="budget" checked> Budget</label><label><input type="checkbox" id="curves"> Utility contours</label><label><input type="checkbox" id="ir"> IR</label><label><input type="checkbox" id="improve"> Improvements</label><label><input type="checkbox" id="core"> Core</label></div>
+<p id="overlay"></p>
+</section>
+<aside>
+<section>
+<h2>Whole-box certificate</h2>
+<div id="info" aria-live="polite"></div>
+<div id="meter"><i></i></div>
+<div id="counts"></div>
+<details><summary>Why this holds</summary><div id="why"></div></details>
+<button id="export" disabled>Download certificate</button>
+<label class="upload">Replay a certificate<input type="file" id="replay" accept=".json"></label>
+<div id="replayed"></div>
+</section>
+<section>
+<h2>Selected allocation</h2>
+<div id="point" aria-live="polite"></div>
+</section>
+</aside>
+</div>
+<footer>Two consumers · Two goods · Exact resource use · <a href="methods.html">Methods and limitations</a></footer>
+</main></body></html>
