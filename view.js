@@ -1,221 +1,433 @@
-"use strict";
-const $=i=>document.getElementById(i),C=$('box'),ctx=C.getContext('2d'),fmt=x=>Number.isFinite(x)?String(+x.toPrecision(6)):'undefined / overflow';
+'use strict';
+const $=id=>document.getElementById(id);
+const canvas=$('box'),plot=allocationPlot(canvas);
 const examples=[
- ['Two kinks','min(x,2*y)','min(2*x,y)'],
- ['Cobb–Douglas','x^2*y','x*y^2'],
- ['Log utility','2*ln(x)+ln(y)','ln(x)+2*ln(y)'],
- ['Identical slopes','x+y','x+y'],
- ['Opposing slopes','2*x+y','x+2*y'],
- ['Kink and substitutes','min(2*x,y)','3*x+2*y'],
- ['Flat regions','where(x,5,0,1)','where(x,5,0,1)'],
- ['Bliss points','-(x-4)^2-(y-6)^2','-(x-3)^2-(y-7)^2'],
- ['Nested log and exp','ln(1+exp(x*y))','exp(ln(x)+2*ln(y))'],
- ['Mixed exponential','ln(1+x)+exp(y/4)','exp(x/4)+ln(1+y)'],
- ['Discontinuity','where(x,4,y,10+y)','x+y'],
- ['Free good','y','y'],['Nonconvex','x^2+y^2','x^2+y^2'],
- ['Neutral and bad','-abs(x-5)','-abs(y-2)']
+  ['Two kinks','min(x,2*y)','min(2*x,y)'],
+  ['Cobb–Douglas','x^2*y','x*y^2'],
+  ['Log utility','2*ln(x)+ln(y)','ln(x)+2*ln(y)'],
+  ['Identical slopes','x+y','x+y'],
+  ['Opposing slopes','2*x+y','x+2*y'],
+  ['Kink and substitutes','min(2*x,y)','3*x+2*y'],
+  ['Flat regions','where(x,5,0,1)','where(x,5,0,1)'],
+  ['Bliss points','-(x-4)^2-(y-6)^2','-(x-3)^2-(y-7)^2'],
+  ['Nested log and exp','ln(1+exp(x*y))','exp(ln(x)+2*ln(y))'],
+  ['Mixed exponential','ln(1+x)+exp(y/4)','exp(x/4)+ln(1+y)'],
+  ['Discontinuity','where(x,4,y,10+y)','x+y'],
+  ['Free good','y','y'],
+  ['Nonconvex','x^2+y^2','x^2+y^2'],
+  ['Neutral and bad','-abs(x-5)','-abs(y-2)'],
+  ['Max vs. min','max(x,y)','min(x,y)'],
+  ['Min vs. max','min(x,y)','max(x,y)'],
+  ['Weighted max vs. min','max(3x+y,x+4y)','min(2x,y)'],
+  ['Three-way min vs. max','min(x,2*y,x^2*y)','max(2*x,y)']
 ];
-examples.forEach(([s],i)=>$('preset').add(new Option(s,i)));
+examples.forEach(([name],i)=>$('preset').add(new Option(name,i)));
 $('preset').add(new Option('Custom preferences','custom'));
-const model=['a','b','X','Y','depth'],coords=['x','y','wx','wy','p'],get=keys=>Object.fromEntries(keys.map(k=>[k,$(k).value.trim()]));
-let R,A,B,worker;
+const fields=['a','b','X','Y','depth'],coords=['x','y','wx','wy','p'];
+const get=keys=>Object.fromEntries(keys.map(k=>[k,$(k).value.trim()]));
+const layers=()=>Object.fromEntries(Array.from(document.querySelectorAll('.layers input'),e=>[e.id,e.checked]));
 const encode=v=>JSON.stringify(v,(k,a)=>typeof a==='bigint'?String(a):a);
-function save(src,name){let a=document.createElement('a');a.download=name;a.href=src;a.click()}
-function reset(){
- worker?.terminate();R=null;ctx.clearRect(0,0,1440,1440);
- for(let i of ['info','counts','point','why','overlay','replayed'])$(i).textContent='';
- for(let i of ['export','eq','png'])$(i).disabled=true;
- $('meter').firstChild.style.width='0%';$('badge').textContent='Inputs changed · certify again'
-}
-function run(replay=null){
- reset();$('badge').textContent='Checking the full box…';
- if(location.protocol==='file:'){$('badge').textContent='Open via a web server. See README.';return}
- const input=get(model);
- let match=examples.findIndex(([,a,b])=>a===input.a&&b===input.b);
- $('preset').value=match<0?'custom':String(match);
- worker=new Worker('worker.js');
- worker.onerror=()=>{$('badge').textContent='Worker failed. Check file paths and reload.'};
- worker.onmessage=({data})=>{
-  worker.terminate();
-  if(data.error){$('badge').textContent=data.error;return}
-  R=data;A=parse(input.a);B=parse(input.b);
-  if(replay)$('replayed').textContent=encode(replay)===encode(R)?'Recomputed certificate matches.':'Mismatch. Showing the recomputed result.';
-  $('export').disabled=false;summary();
-  let adjusted=[];
-  for(let [k,total] of [['x',R.X],['y',R.Y],['wx',R.X],['wy',R.Y]]){
-   try{if(cmp(rat($(k).value),total)>0){$(k).value=str(div(total,Q(2)));adjusted.push(k)}}catch{}
+const fmt=x=>Number.isFinite(x)?String(+x.toPrecision(6)):'Undefined';
+const pretty=q=>str(q).length<10?str(q):fmt(num(q));
+const text=(id,t)=>$(id).textContent=t;
+function notice(id,t='') {text(id,t);$(id).hidden=!t}
+function save(src,name){const a=document.createElement('a');a.download=name;a.href=src;a.click()}
+function setFields(values){
+  for(const [k,v] of Object.entries(values)){
+    generated.delete(k);
+    if(Array.isArray(v)){
+      generated.set(k,v);$(k).value=str(v);
+    }else $(k).value=v;
   }
-  if(adjusted.length)$('counts').textContent+='\nOut-of-box coordinates moved to their midpoints: '+adjusted.join(', ')+'.';
-  show()
- };
- worker.postMessage(input)
 }
-function preset(){
- if($('preset').value==='custom')$('preset').value='0';
- let [name,a,b]=examples[$('preset').value];
- Object.entries({a,b,X:10,Y:10,wx:3,wy:7,x:4,y:6,p:name==='Free good'?'0':'1/2'}).forEach(([k,v])=>$(k).value=v);
- run()
+let R,A,B,worker,debounce,request=0,solving=false,moveEndowment=false,activeExample=0;
+let lastValid,solved,pointTest,fullBoxPair=false,checkCorners=false;
+const generated=new Map();
+
+function customMode(on) {
+  $('examples').hidden=on;
+  $('browse').hidden=!on;
+  $('browse').setAttribute('aria-expanded',String(!on));
+  if(on)$('preset').value='custom';
 }
+$('browse').onclick=()=>{
+  customMode(false);
+  $('preset').focus();
+  try{$('preset').showPicker?.()}catch{}
+};
+function preset(index){
+  activeExample=index;
+  const [name,a,b]=examples[index];
+  setFields({preset:index,a,b,X:10,Y:10,depth:6,wx:3,wy:7,x:4,y:6,p:name==='Free good'?'0':'1/2'});
+  customMode(false);
+  run();
+}
+$('preset').onchange=()=>{
+  if($('preset').value!=='custom')return preset(Number($('preset').value));
+  customMode(true);$('a').focus();$('a').select();
+};
+$('reset').onclick=()=>{
+  document.querySelector('.guide').open=false;
+  for(const k of Object.keys(layers()))$(k).checked=k==='curves'||k==='budget';
+  setMode(false);preset(activeExample);
+};
+function cancelSolve(){
+  request++;solving=false;solved=null;
+  $('eq').removeAttribute('aria-busy');
+  $('eq').firstChild.nodeValue='Find equilibrium ';
+  $('eqStatus').dataset.state='';
+}
+function pending(label){
+  hideTip();cancelSolve();clearTimeout(debounce);
+  worker?.terminate();R=null;lastValid=null;
+  $('chart').dataset.pending='';notice('loading',label);
+  for(const id of ['eq','png','export'])$(id).disabled=true;
+  for(const id of ['error','pointError','priceError','explain'])notice(id);
+  for(const id of ['info','counts','why','overlay','replayed','details','eqStatus'])text(id,'');
+  for(const id of ['pointStatus','bx','by','ua','ub'])text(id,'–');
+  $('pointStatus').dataset.state='';$('badge').dataset.state='';text('badge','Updating');
+  $('meter').hidden=true;$('unknown').hidden=true;
+}
+function fail(reason){
+  $('refine').hidden=true;
+  notice('error',reason);text('badge','Check inputs');text('loading','Check the economy inputs.');
+}
+function run(replay=null,repeatSolve=false){
+  pending('Computing the Pareto set…');
+  if(location.protocol==='file:')return fail('Open the tool via an HTTP server to run the calculations.');
+  const input=get(fields);
+  for(const [k,label] of [['a','Utility A'],['b','Utility B'],['X','Total X'],['Y','Total Y']]){
+    $(k).removeAttribute('aria-invalid');
+    try{
+      if(k==='a'||k==='b')parse(input[k]);
+      else if(sg(rat(input[k]))<=0||num(rat(input[k]))>100000)throw Error('Use a number above 0 and at most 100,000.');
+    }catch(e){$(k).setAttribute('aria-invalid','true');return fail(label+' — '+e.message)}
+  }
+  worker=new Worker('worker.js?v=2');
+  worker.onerror=()=>fail('The calculation could not start. Reload the page and try again.');
+  worker.onmessage=({data})=>{
+    if(data.type==='solve'){
+      if(data.id===request)finishSolve(data.error?{status:'unresolved',message:data.error}:data.result);
+      return;
+    }
+    if(data.error)return fail(data.error);
+    R=data.result;A=parse(input.a);B=parse(input.b);
+    checkCorners=R.kind==='cover'&&hasMaxDemand(R);
+    pointTest=makePointTest(R);
+    $('export').disabled=false;notice('loading');delete $('chart').dataset.pending;
+    if(replay)text('replayed',encode(replay)===encode(R)?'Recomputed certificate matches.':'Mismatch. Showing the recomputed result.');
+    summary();
+    const adjusted=[];
+    for(const [k,total] of [['x',R.X],['y',R.Y],['wx',R.X],['wy',R.Y]]) {
+      try{
+        if(cmp(read(k),total)>0){setFields({[k]:div(total,Q(2))});adjusted.push(k)}
+      }catch{}
+    }
+    if(adjusted.length)text('counts',$('counts').textContent+'\nMoved out-of-range values to their midpoints ('+adjusted.join(', ')+').');
+    show();
+    if(repeatSolve&&!$('eq').disabled)$('eq').click();
+  };
+  worker.postMessage({type:'certify',input});
+}
+$('run').onclick=()=>run();
+for(const id of fields) {
+  $(id).oninput=()=>{
+    $(id).removeAttribute('aria-invalid');
+    if(id!=='depth')customMode(true);
+    pending('Updating the graph…');
+    debounce=setTimeout(run,id==='depth'?0:450);
+  };
+  $(id).onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();run()}};
+}
+
 function summary(){
- let {X,Y,kind}=R,info,why,counts,coverage=100;
- if(kind==='linear'){
-  $('badge').textContent='Exact · piecewise linear';
-  info='Every allocation classified\n'+R.polys.length+' projected improvement regions.';
-  counts=R.geometry?'Efficient area fraction  '+str(R.geometry.fraction)+'\n'+(sg(R.geometry.fraction)?'Area excludes lower-dimensional pieces.':R.geometry.shapes.length?'The efficient set has zero area but is nonempty.':'The efficient set is empty.'):'Exact inequalities available. Rendering uses a sampled preview.';
-  why='For every pair of utility branches, eliminate the two alternative coordinates subject to feasibility, two weak gains and a positive sum of gains. The complement of the projected union is exactly the Pareto set. Strict inequalities retain boundary information.'
- }else if(kind==='segment'){
-  $('badge').textContent='Exact · bliss points';
-  info='Every allocation classified\nEfficient set from ('+R.start.map(str).join(', ')+') to ('+R.end.map(str).join(', ')+').';
-  counts='The closed segment has zero area.';
-  why='Each utility falls with squared distance from its ideal in a common weighted metric. Projection onto the segment between the ideals strictly improves both utilities off the segment. On the segment the triangle inequality rules out improvement.'
- }else if(kind==='cobb'){
-  $('badge').textContent='Exact · Cobb–Douglas';
-  let [a,b,g,h]=R.A,[c,d,r,s]=R.B,m=mul(a,d),n=mul(b,c);
-  info='Every admissible allocation classified\nEfficient exactly when\n'+str(m)+' ('+str(X)+' − x)y = '+str(n)+' x('+str(Y)+' − y)\non the utility domain.';
-  counts='Domain of A coordinates\n0 '+(g?'<':'≤')+' x '+(r?'<':'≤')+' '+str(X)+'\n0 '+(h?'<':'≤')+' y '+(s?'<':'≤')+' '+str(Y)+'\nEfficient area is zero.';
-  why='Order-preserving transformations give positive-exponent products. Strict concavity of log preferences on positive bundles makes interior tangency sufficient. On the boundary only the two full-transfer corners can be efficient, when defined. Open endpoints are excluded.'
- }else{
-  coverage=100*R.area/(R.M**2);
-  $('badge').textContent='Regional · interval bounds';
-  info='Certified inefficient area\n'+str(Q(R.area,R.M**2))+' of the box ('+coverage.toFixed(3)+'%).';
-  counts='Unresolved area  '+(100-coverage).toFixed(3)+'%\n'+R.cells.length+' rectangles cover the entire box. Gray includes possible domain gaps.';
-  why='For each peach rectangle, one feasible allocation beats the upper utility bounds of the whole closed rectangle. The other cells form an outer cover of the efficient set. No claim of efficiency is made for the gray region.'
- }
- $('meter').firstChild.style.width=coverage+'%';$('info').textContent=info;$('counts').textContent=counts;$('why').textContent=why
+  const {kind,X,Y}=R;
+  const pair=t=>['max','min'].includes(t[0]) && [t[1][0],t[2][0]].sort().join()==='x,y';
+  fullBoxPair=pair(A)&&pair(B)&&A[0]!==B[0]&&!cmp(X,Y);
+  $('refine').hidden=kind!=='cover';$('unknown').hidden=kind!=='cover'||!!pointTest;
+  $('badge').dataset.state=kind==='cover'?'regional':'exact';
+  $('meter').hidden=true;
+  function meter(f){
+    $('meter').hidden=false;
+    $('meter').firstChild.style.width=(100*f)+'%';
+  }
+  if(kind==='linear'){
+    text('badge','Exact · linear pieces');
+    const geom=R.geometry;
+    if(geom){
+      if(sg(geom.fraction))meter(num(geom.fraction));
+      text('info',!R.polys.length?'Every allocation is Pareto efficient.':
+        sg(geom.fraction)?'Efficient area · '+fmt(100*num(geom.fraction))+'%':
+        geom.shapes.length?'The efficient set has zero area.':'The efficient set is empty.');
+      text('counts',sg(geom.fraction)?'Efficient area fraction  '+str(geom.fraction):
+        geom.shapes.length?'Green lines or points mark efficient allocations.':'Every allocation can be improved.');
+    }else{
+      text('info','Exact classification, sampled map');
+      text('counts','Thin regions may disappear on the grid. Select a point to check it exactly.');
+    }
+    if(fullBoxPair)notice('explain','The two utilities always add up to '+str(X)+'. A gain for one consumer costs the other exactly as much. Their indifference curves coincide.');
+    text('why','For each pair of utility branches, the solver tests whether a feasible trade can make one consumer better off without hurting the other. The efficient set contains all allocations for which this is impossible.');
+  }else if(kind==='segment'){
+    text('badge','Exact · bliss points');
+    text('info','Efficient segment');
+    text('counts','From ('+R.start.map(str).join(', ')+') to ('+R.end.map(str).join(', ')+'). The segment has zero area.');
+    text('why','Both preferences measure losses from an ideal bundle using the same weighted distance. Projecting onto the segment between the ideals improves both utilities from any point off the segment.');
+  }else if(kind==='cobb'){
+    text('badge','Exact · Cobb–Douglas');
+    const [a,b,g,h]=R.A,[c,d,r,s]=R.B;
+    text('info','Efficient curve · zero area');
+    text('counts',str(mul(a,d))+' ('+str(X)+' − x)y = '+str(mul(b,c))+' x('+str(Y)+' − y)\n0 '+(g?'<':'≤')+' x '+(r?'<':'≤')+' '+str(X)+', 0 '+(h?'<':'≤')+' y '+(s?'<':'≤')+' '+str(Y));
+    text('why','On positive bundles the two consumers have equal marginal rates of substitution along this curve. Open endpoints are outside the utility domain.');
+  }else if(pointTest){
+    $('badge').dataset.state='exact';
+    text('badge','Exact point tests');
+    text('info','The map samples the efficient set.');
+    text('counts','Hover or select an allocation for an exact test. Thin sets can be hard to see on the grid.');
+    text('why','Holding the max utility fixed or higher leaves the other consumer up to two feasible rectangles. The test checks each upper corner and whether a good can be given back without losing utility. The separate regional certificate proves inefficiency on at least '+fmt(100*R.area/R.M**2)+'% of the box.');
+  }else{
+    const f=R.area/R.M**2;
+    text('badge','Regional bounds');text('info','Certified inefficient area · '+fmt(100*f)+'%');
+    text('counts','Unresolved area · '+fmt(100*(1-f))+'%\n'+R.cells.length+' rectangles cover the box.');
+    text('why','For every certified rectangle, a single feasible allocation improves on all its points. Gray regions may contain efficient, inefficient or undefined bundles.');
+  }
+}
+function read(k){
+  const v=$(k).value.trim();
+  // Keep exact computed fractions, including long equilibrium coordinates.
+  if(generated.has(k)&&str(generated.get(k))===v)return generated.get(k);
+  return rat(v);
 }
 function selection(){
- let [x,y,wx,wy,p]=coords.map(k=>rat($(k).value)),{X,Y}=R;
- if([x,y,wx,wy,p].some((v,i)=>sg(v)<0||cmp(v,[X,Y,X,Y,O][i])>0))throw Error('Check coordinates and price share.');
- return [x,y,wx,wy,p]
+  const values=[],names=['Selected x','Selected y','Initial x','Initial y','Price pₓ'];
+  for(const k of coords)$(k).removeAttribute('aria-invalid');
+  for(const [i,k] of coords.entries()){
+    const limit=[R.X,R.Y,R.X,R.Y,O][i];
+    try{
+      const v=read(k);
+      if(sg(v)<0||cmp(v,limit)>0)throw Error('Enter a value from 0 to '+str(limit)+'.');
+      values.push(v);
+    }catch(e){
+      $(k).setAttribute('aria-invalid','true');
+      notice(i<2?'pointError':'priceError',names[i]+' — '+e.message);
+      return null;
+    }
+  }
+  return values;
 }
-function region(x,y){
- let {X,Y,M,cells}=R;
- for(let [i,j,w,u,v] of cells){
-  if(u===undefined)continue;
-  if(cmp(x,mul(X,Q(i,M)))>=0&&cmp(x,mul(X,Q(i+w,M)))<=0&&cmp(y,mul(Y,Q(j,M)))>=0&&cmp(y,mul(Y,Q(j+w,M)))<=0)
-   return 'Inefficient throughout this rectangle.\nA = ('+str(mul(X,Q(u,M)))+', '+str(mul(Y,Q(v,M)))+') improves the entire cell.'
- }
- return 'Unresolved. This location may also be outside the utility domain.'
+function statusAt(x,y,describe=false){
+  if(pointTest)return pointTest(x,y);
+  if(R.kind!=='cover')return exactStatus(R,R.X,R.Y,x,y);
+  // Look up a certified rectangle in grid coordinates, including shared edges.
+  const gx=mul(div(x,R.X),Q(R.M)),gy=mul(div(y,R.Y),Q(R.M));
+  for(const [i,j,w,u,v] of R.cells)if(u!==undefined&&
+    BigInt(i)*gx[1]<=gx[0]&&gx[0]<=BigInt(i+w)*gx[1]&&
+    BigInt(j)*gy[1]<=gy[0]&&gy[0]<=BigInt(j+w)*gy[1]){
+      if(describe)text('details','A can receive ('+str(mul(R.X,Q(u,R.M)))+', '+str(mul(R.Y,Q(v,R.M)))+') in a trade that improves this allocation.');
+      return 'inefficient';
+    }
+  return 'unresolved';
+}
+const titleCase=s=>s.charAt(0).toUpperCase()+s.slice(1);
+function resultRow(label,value){
+  const row=document.createElement('div'),fig=document.createElement('b');
+  fig.textContent=value;row.append(label,fig);$('details').append(row);
+}
+function eqMessage(status,message){
+  $('eqStatus').dataset.state=status;text('eqStatus',message);
 }
 function show(){
- if(!R)return;
- $('eq').disabled=true;$('png').disabled=true;ctx.clearRect(0,0,1440,1440);
- try{
- let [x,y,wx,wy,p]=selection(),{X,Y,kind}=R,eq=candidate(R,wx,wy),status=kind==='cover'?region(x,y):exactStatus(R,X,Y,x,y);
- $('eq').disabled=!eq;
- let t='A = ('+str(x)+', '+str(y)+')\nB = ('+str(sub(X,x))+', '+str(sub(Y,y))+')\nUₐ ≈ '+fmt(approx(A,num(x),num(y)))+'   Uᵦ ≈ '+fmt(approx(B,num(sub(X,x)),num(sub(Y,y))))+'\n\n'+status[0].toUpperCase()+status.slice(1);
- if(kind==='linear'){
-  let {ir,eq}=checkLinear(R,A,B,x,y,wx,wy,p);
-  t+='\nCore membership · '+(ir&&status==='efficient'?'yes':'no')+'\nEquilibrium at p · '+(eq?'yes':'no')
- }else if(kind==='cobb'&&eq){
-  t+='\nEquilibrium at p · '+([x,y,p].every((v,i)=>!cmp(v,eq[i]))?'yes':'no')
- }
- if(kind==='segment')t+='\nEquilibrium not tested for this family.';
- if(kind==='cover')t+='\nEquilibrium not tested in regional mode.';
- $('point').textContent=t;draw(...[X,Y,x,y,wx,wy,p].map(num));$('png').disabled=false
- }catch(e){$('point').textContent=e.message}
+  if(!R)return;
+  persist();
+  hideTip();
+  notice('priceError');notice('pointError');
+  const values=selection();
+  $('eq').disabled=!values||solving||(!checkCorners&&!['linear','cobb'].includes(R.kind));
+  $('png').disabled=!values;
+  if(!values){
+    eqMessage('','Enter valid coordinates and prices to check equilibrium.');
+    lastValid=null;text('pointStatus','Check inputs');$('pointStatus').dataset.state='';
+    for(const id of ['ua','ub','bx','by','py'])text(id,'–');
+    text('details','');return;
+  }
+  lastValid=values;
+  const [x,y,wx,wy,p]=values,{X,Y,kind}=R, bx=sub(X,x),by=sub(Y,y);
+  text('details','');
+  const status=statusAt(x,y,true);
+  text('pointStatus',titleCase(status));$('pointStatus').dataset.state=status;
+  for(const [id,q] of [['bx',bx],['by',by],['py',sub(O,p)]]){
+    text(id,pretty(q));$(id).title=str(q);
+  }
+  text('ua',fmt(approx(A,num(x),num(y))));text('ub',fmt(approx(B,num(bx),num(by))));
+  let atEquilibrium=false;
+  if(kind==='linear'){
+    try{
+      const {ir,eq}=checkLinear(R,A,B,x,y,wx,wy,p);
+      atEquilibrium=eq;
+      resultRow('Individually rational',ir?'Yes':'No');
+      resultRow('In the core',ir&&status==='efficient'?'Yes':'No');
+    }catch{resultRow('Budget check','Unresolved')}
+  }else if(kind==='cobb'){
+    const z=candidate(R,wx,wy);
+    atEquilibrium=!!z&&[x,y,p].every((q,i)=>!cmp(z[i],q));
+  }
+  if(!solving&&!solved){
+    if(checkCorners)eqMessage('','Check whether either single-good demand can clear the markets.');
+    else if(!['linear','cobb'].includes(kind))eqMessage('unsupported','Search is available for piecewise-linear and Cobb–Douglas preferences.');
+    else if(atEquilibrium)eqMessage('found','The selected allocation clears both markets at these prices.');
+    else eqMessage('','Search for prices and a trade that clear both markets.');
+  }
+  try{
+    text('overlay',plot.draw(R,A,B,values,layers(),pointTest));
+    if(fullBoxPair&&$('curves').checked)text('overlay','Blue and orange coincide along the same contour. '+$('overlay').textContent);
+  }catch(error){
+    text('overlay','Could not draw this layer. '+error.message);$('png').disabled=true;
+  }
 }
-function draw(X,Y,x,y,wx,wy,p){
- const g=ctx,L=66,T=654,W=T-L,U=v=>L+W*v/X,V=v=>T-W*v/Y,peach='#f5dfd2',green='#006b57',gray='#d9dfe9';
- g.setTransform(2,0,0,2,0,0);g.fillStyle='#fff';g.fillRect(0,0,720,720);
- function segment(a,b,c,d,color,width=1){g.beginPath();g.moveTo(a,b);g.lineTo(c,d);g.strokeStyle=color;g.lineWidth=width;g.stroke()}
- function dot(a,b,r,color){g.fillStyle=color;g.beginPath();g.arc(a,b,r,0,7);g.fill()}
- function text(t,a,b,color='#3d4850',font='15px system-ui'){g.font=font;g.textAlign='center';g.fillStyle=color;g.fillText(t,a,b)}
- g.save();g.beginPath();g.rect(L,L,W,W);g.clip();g.fillStyle=R.kind==='cover'?gray:peach;g.fillRect(L,L,W,W);
- if(R.kind==='cover'){
-  g.fillStyle=peach;
-  for(let [i,j,w,u] of R.cells)if(u!==undefined)g.fillRect(L+W*i/R.M,T-W*(j+w)/R.M,W*w/R.M,W*w/R.M)
- }
- if(R.kind==='linear'&&R.geometry)fillGeometry(R.geometry,green);
- const curves=$('curves').checked,ir=$('ir').checked,imp=$('improve').checked,core=$('core').checked;
- let overlay=[],coreGeom=core&&R.kind==='linear'?coreRegion(R,rat($('wx').value),rat($('wy').value)):null;
- if(curves)overlay.push('Blue A and orange B contours');
- if(ir)overlay.push('blue IR shading');if(imp)overlay.push('gold improvement shading');if(core&&!coreGeom)overlay.push('violet sampled core');
- $('overlay').textContent=overlay.length?overlay.join(', ')+'. These overlays are numerical estimates.':'';
- if(coreGeom)$('overlay').textContent+=' Violet shows the exact piecewise-linear core (area fraction '+str(coreGeom.fraction)+').';
- if(overlay.length||(R.kind==='linear'&&!R.geometry)){
-  let n=180,h=W/n,arr=[],a0=approx(A,wx,wy),b0=approx(B,X-wx,Y-wy),ac=approx(A,x,y),bc=approx(B,X-x,Y-y);
-  for(let j=0;j<=n;j++)for(let i=0;i<=n;i++){
-   let l=X*i/n,r=Y*j/n,a=approx(A,l,r),b=approx(B,X-l,Y-r),u=U(l),v=V(r),valid=Number.isFinite(a)&&Number.isFinite(b),ok=valid&&Number.isFinite(a0)&&Number.isFinite(b0)&&a>=a0&&b>=b0;
-   if(R.kind==='linear'&&!R.geometry&&!R.polys.some(poly=>poly.every(({f,strict})=>{let z=num(f[0])*l+num(f[1])*r+num(f[4]);return strict?z>0:z>=0}))){g.fillStyle=green;g.fillRect(u-h/2,v-h/2,h+.3,h+.3)}
-   let color=ir&&ok?'#246ad84d':null;
-   if(imp&&valid&&Number.isFinite(ac)&&Number.isFinite(bc)&&a>=ac&&b>=bc&&(a>ac||b>bc))color='#efb11990';
-   let prev=arr.at(-1),down=arr[arr.length-n-1];
-   if(curves&&valid)for(let [k,z,w] of [['a',a,ac],['b',b,bc]])if(Number.isFinite(w)&&((i&&Number.isFinite(prev[k])&&(prev[k]<w)!==(z<w))||(j&&Number.isFinite(down[k])&&(down[k]<w)!==(z<w))))color=k==='a'?'#14569d':'#c24d19';
-   if(color){g.fillStyle=color;g.fillRect(u-h/2,v-h/2,h+.2,h+.2)}
-   arr.push({a,b,u,v,valid,ok})
-  }
-  if(core&&!coreGeom){
-   let sorted=arr.filter(w=>w.valid).sort((a,b)=>b.a-a.a||b.b-a.b),best=-Infinity,prev=-Infinity;
-   for(let w of sorted){
-    if(w.b>best||w.b===best&&w.a===prev){if(w.ok)dot(w.u,w.v,3.4,'#71359d');best=w.b;prev=w.a}
-   }
-  }
- }
- if(R.kind==='segment'){
-  const [a,b]=R.start.map(num),[c,d]=R.end.map(num);
-  segment(U(a),V(b),U(c),V(d),green,5);dot(U(a),V(b),4,green);dot(U(c),V(d),4,green)
- }
- function fillGeometry(geom,green){
-  let hasArea=sg(geom.fraction)!==0;
-  g.save();g.globalAlpha=hasArea?.73:1;
-  // Combine same-colored subcells in a single off-screen mask to hide subdivision edges.
-  let layer=document.createElement('canvas');layer.width=layer.height=1440;
-  let m=layer.getContext('2d');m.scale(2,2);m.fillStyle=m.strokeStyle=green;
-  for(let shape of geom.shapes){
-   let [l,r,a,b,c,d]=shape.map(num),u=U(l),v=U(r);
-   m.beginPath();
-   if(l===r&&a===d){m.arc(u,V(a),hasArea?1.6:3.5,0,7);m.fill()}
-   else if(l===r||a===d&&b===c){m.moveTo(u,V(a));m.lineTo(v,V(c));m.lineWidth=hasArea?2.5:5;m.stroke()}
-   else{m.moveTo(u,V(a));m.lineTo(v,V(b));m.lineTo(v,V(c));m.lineTo(u,V(d));m.closePath();m.fill()}
-  }
-  g.drawImage(layer,0,0,720,720);g.restore()
- }
 
- if(coreGeom)fillGeometry(coreGeom,'#71359d');
- if(R.kind==='cobb'){
-  let a=num(mul(R.A[0],R.B[1])),b=num(mul(R.A[1],R.B[0]));
-  g.beginPath();for(let i=0;i<=1000;i++){let f=i/1000;g.lineTo(U(X*f),V(Y*b*f/(a*(1-f)+b*f)))}g.strokeStyle=green;g.lineWidth=4;g.stroke()
- }
- for(let i=1;i<10;i++){let k=L+W*i/10;segment(k,L,k,T,'#24262621');segment(L,k,T,k,'#24262621')}
- if($('budget').checked){let angle=Math.atan2(p*X,(1-p)*Y),dx=Math.cos(angle)*1000,dy=Math.sin(angle)*1000;g.setLineDash([8,7]);segment(U(wx)-dx,V(wy)-dy,U(wx)+dx,V(wy)+dy,'#3e4548',2);g.setLineDash([])}
- g.restore();g.lineWidth=1;g.strokeStyle='#56606b';g.strokeRect(L,L,W,W);
- if(R.kind==='cobb'){
-  for(let [v,u,r] of [[R.A,L,T],[R.B,T,L]])if(v[2]||v[3]){
-   g.setLineDash([3,5]);if(v[2])segment(u,L,u,T,gray,5);if(v[3])segment(L,r,T,r,gray,5);g.setLineDash([]);dot(u,r,6,green);dot(u,r,4,'white')
+function finishSolve(result){
+  solving=false;$('eq').removeAttribute('aria-busy');
+  $('eq').firstChild.nodeValue='Find equilibrium ';
+  if(result.status==='found'){
+    solved=result;
+    setFields({x:result.x,y:result.y,p:result.p});
+    $('budget').checked=true;
+    eqMessage('found','Equilibrium found at pₓ = '+str(result.p)+' and pᵧ = '+str(sub(O,result.p))+'.\nA receives ('+str(result.x)+', '+str(result.y)+'). B receives ('+str(sub(R.X,result.x))+', '+str(sub(R.Y,result.y))+').');
+    setMode(false);
+  }else{
+    solved=result;eqMessage(result.status,result.message);
   }
- }
- for(let i=0;i<=5;i++){
-  let k=L+i*W/5;text(fmt(X*i/5),k,T+22);text(fmt(X*(5-i)/5),k,L-13);
-  text(fmt(Y*i/5),L-30,T-i*W/5+5);text(fmt(Y*i/5),T+30,k+5)
- }
- text('A   ·   x →',360,706,'#14569d','bold 17px system-ui');text('← x   ·   B',360,22,'#984416','bold 17px system-ui');
- text('y ↑',29,48,'#14569d');text('y ↓',687,678,'#984416');
- for(let [i,j,r,s,color] of [[wx,wy,9,'ω','#191e22'],[x,y,6,'z','#b03419']]){
-  dot(U(i),V(j),r+2,'white');dot(U(i),V(j),r,color);text(s,U(i)+(i>X*.92?-17:17),V(j)+(j>Y*.95?23:-11),color,'bold 20px Georgia')
- }
+  show();
 }
-C.onclick=e=>{
- if(!R)return;let b=C.getBoundingClientRect(),f=[((e.clientX-b.left)*720/b.width-66)/588,(654-(e.clientY-b.top)*720/b.height)/588];
- if(f.some(v=>v<-.01||v>1.01))return;
- ['x','y'].forEach((k,i)=>$((e.shiftKey?'w':'')+k).value=str(mul(i?R.Y:R.X,Q(Math.round(1000*Math.max(0,Math.min(1,f[i]))),1000))));
- show()
+$('eq').onclick=()=>{
+  if(!lastValid||solving)return;
+  const [,,wx,wy]=lastValid;
+  solving=true;$('eq').disabled=true;
+  $('eq').setAttribute('aria-busy','true');
+  $('eq').firstChild.nodeValue='Searching… ';
+  eqMessage('pending','Checking both consumers’ demands at market-clearing prices…');
+  worker.postMessage({type:'solve',id:++request,wx,wy});
 };
-$('eq').onclick=()=>{let [,,wx,wy]=selection();candidate(R,wx,wy).forEach((v,i)=>$(['x','y','p'][i]).value=str(v));show()};
-$('reset').onclick=preset;$('preset').onchange=()=>{if($('preset').value==='custom'){$('a').focus();$('a').select()}else preset()};$('run').onclick=()=>run();
-model.forEach(i=>$(i).oninput=()=>{if(i==='a'||i==='b')$('preset').value='custom';reset()});coords.forEach(i=>$(i).oninput=show);
-for(let el of document.querySelectorAll('.layers input'))el.onchange=show;
-$('png').onclick=()=>save(C.toDataURL(),'edgeworth.png');
-$('export').onclick=()=>{let url=URL.createObjectURL(new Blob([encode(R)],{type:'application/json'}));save(url,'edgeworth-certificate.json');setTimeout(()=>URL.revokeObjectURL(url),10000)};
+for(const k of coords)$(k).oninput=()=>{cancelSolve();show()};
+for(const input of document.querySelectorAll('.layers input'))input.onchange=show;
+
+function setMode(endowment){
+  moveEndowment=endowment;
+  $('moveZ').setAttribute('aria-pressed',String(!endowment));
+  $('moveW').setAttribute('aria-pressed',String(endowment));
+  persist();
+  const verb=matchMedia('(hover: hover)').matches?'Hover to inspect. Click':'Tap';
+  text('instructions',verb+' to move '+(endowment?'ω.':'z.')+(verb==='Tap'?'':' Shift-click to move ω.'));
+}
+$('moveZ').onclick=()=>setMode(false);
+$('moveW').onclick=()=>setMode(true);
+function bundleAt(event){
+  const pos=plot.positions(event);
+  if(!pos||!R||!lastValid)return;
+  // Preserve exact coordinates near a marker, even when it lies between pixels.
+  const close=([x,y])=>Math.hypot(num(x)/num(R.X)-pos[0],num(y)/num(R.Y)-pos[1]);
+  const markers=[lastValid.slice(0,2),lastValid.slice(2,4)].sort((a,b)=>close(a)-close(b));
+  if(close(markers[0])*canvas.clientWidth*plot.span<3)return markers[0];
+  return pos.map((v,i)=>mul(i?R.Y:R.X,Q(Math.round(v*1000),1000)));
+}
+function hideTip(){$('tip').hidden=true;$('cross').hidden=true}
+function hover(event){
+  const point=bundleAt(event);
+  if(!point)return hideTip();
+  const [x,y]=point, [u,v]=[num(x)/num(R.X),1-num(y)/num(R.Y)];
+  const w=canvas.clientWidth,margin=plot.margin*w,span=plot.span*w;
+  const px=margin+u*span,py=margin+v*span;
+  const tip=$('tip'),cross=$('cross');
+  const bundle=(a,b)=>'('+fmt(num(a))+', '+fmt(num(b))+')';
+  text('tipA',bundle(x,y));text('tipB',bundle(sub(R.X,x),sub(R.Y,y)));
+  text('tipStatus',titleCase(statusAt(x,y)));
+  tip.hidden=false;cross.hidden=false;
+  const left=px+tip.offsetWidth+16<=w?px+14:px-tip.offsetWidth-14;
+  const top=py>=tip.offsetHeight+16?py-tip.offsetHeight-14:py+14;
+  tip.style.left=Math.max(0,Math.min(left,w-tip.offsetWidth))+'px';
+  tip.style.top=Math.min(top,w-tip.offsetHeight)+'px';
+  Object.assign(cross.children[0].style,{left:px+'px',top:margin+'px',height:span+'px'});
+  Object.assign(cross.children[1].style,{top:py+'px',left:margin+'px',width:span+'px'});
+}
+canvas.onpointermove=e=>{if(e.pointerType!=='touch')hover(e)};
+canvas.onpointerleave=canvas.onpointercancel=canvas.onblur=hideTip;
+function movePoint(x,y,endowment){
+  cancelSolve();
+  if(endowment)setFields({wx:x,wy:y});
+  else setFields({x,y});
+  show();
+}
+canvas.onclick=e=>{
+  const point=bundleAt(e);
+  if(!point)return;
+  movePoint(...point,e.shiftKey||moveEndowment);
+  hover(e);
+};
+canvas.onkeydown=e=>{
+  if(e.key==='Escape')return hideTip();
+  const step={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,1],ArrowDown:[0,-1]}[e.key];
+  if(!step||!lastValid)return;
+  e.preventDefault();
+  const w=e.shiftKey||moveEndowment;
+  const point=step.map((v,i)=>{
+    const total=i?R.Y:R.X;
+    const q=add(lastValid[(w?2:0)+i],mul(total,Q(v,e.altKey?1000:100)));
+    return sg(q)<0?Z:cmp(q,total)>0?total:q;
+  });
+  movePoint(...point,w);
+};
+$('png').onclick=()=>save(canvas.toDataURL(),'edgeworth.png');
+$('export').onclick=()=>{
+  const url=URL.createObjectURL(new Blob([encode(R)],{type:'application/json'}));
+  save(url,'edgeworth-certificate.json');setTimeout(()=>URL.revokeObjectURL(url),10000);
+};
 $('replay').onchange=async e=>{
- try{
-  let f=e.target.files[0];if(!f)return;if(f.size>8e6)throw Error('Certificate too large');
-  let z=JSON.parse(await f.text());
-  for(let k of model)if(typeof z.input?.[k]!=='string')throw Error('Invalid input');
-  for(let k of model)$(k).value=z.input[k];
-  for(let k of coords)$(k).value=k==='p'?'1/2':'0';
-  run(z)
- }catch{$('replayed').textContent='Choose a valid certificate JSON under 8 MB.'}
- e.target.value=''
+  try{
+    const f=e.target.files[0];if(!f)return;
+    if(f.size>8e6)throw Error('Certificate too large');
+    const z=JSON.parse(await f.text());
+    for(const k of fields)if(typeof z.input?.[k]!=='string')throw Error('Invalid input');
+    for(const k of fields)$(k).value=z.input[k];
+    setFields({x:0,y:0,wx:0,wy:0,p:'1/2'});
+    customMode(true);run(z);
+  }catch{text('replayed','Choose a valid certificate JSON under 8 MB.')}
+  e.target.value='';
 };
-preset();
+// Store inputs only. Rebuild the model and verify any requested equilibrium on reload.
+const storageKey='edgeworth:workspace:v1';
+let ready=false;
+function persist(){
+  if(!ready)return;
+  const state={
+    fields:Object.fromEntries([...fields,...coords].map(k=>[k,$(k).value])),preset:$('preset').value,activeExample,
+    custom:$('examples').hidden,layers:layers(),moveEndowment,
+    repeatSolve:!!solved||solving,guide:document.querySelector('.guide').open
+  };
+  try{localStorage.setItem(storageKey,JSON.stringify(state))}
+  catch{notice('storageWarning','Browser storage is unavailable. Reloading may reset your inputs.')}
+}
+function restore(){
+  let state;
+  try{state=JSON.parse(localStorage.getItem(storageKey))}catch{return false}
+  if(!state||![...fields,...coords].every(k=>typeof state.fields?.[k]==='string'&&state.fields[k].length<=600))return false;
+  for(const k of [...fields,...coords]){
+    const value=state.fields[k];
+    $(k).value=value;
+    // A generated equilibrium fraction can exceed the typed input length limit.
+    if(coords.includes(k)&&value.length>22&&/^-?\d{1,250}\/[1-9]\d{0,249}$/.test(value))
+      generated.set(k,Q(...value.split('/')));
+  }
+  for(const k of Object.keys(layers()))if(typeof state.layers?.[k]==='boolean')$(k).checked=state.layers[k];
+  document.querySelector('.guide').open=!!state.guide;
+  activeExample=Number.isInteger(state.activeExample)&&examples[state.activeExample]?state.activeExample:0;
+  $('preset').value=state.preset;
+  customMode(!!state.custom);setMode(!!state.moveEndowment);
+  run(null,!!state.repeatSolve);
+  return true;
+}
+if(!restore()){setMode(false);preset(0)}
+ready=true;
+document.addEventListener('input',persist);
+document.addEventListener('change',persist);
+document.querySelector('.guide').addEventListener('toggle',persist);
+window.addEventListener('pagehide',persist);
+$('reset').addEventListener('click',persist);

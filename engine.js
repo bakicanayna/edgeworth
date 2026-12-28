@@ -17,9 +17,16 @@ const Z=Q(0),O=Q(1),N=Q(-1),add=([a,b],[c,d])=>Q(a*d+b*c,b*d),
 };
 function parse(s){
  if(s.length>600)throw Error('Expression too long');
- let t=s.replaceAll('**','^').match(/\d+\.?\d*|\.\d+|[a-zA-Z]+|[^\s]/g)||[],i=0;
+ const tokens=s.toLowerCase().replaceAll('**','^').match(/\d+\.?\d*|\.\d+|[a-z]+|[^\s]/g)||[];
+ // Accept coefficients such as 2x and 0.5 Y without joining arbitrary tokens.
+ let t=[],i=0;
+ for(let token of tokens){
+  if((token==='x'||token==='y')&&/\d/.test(t.at(-1)))t.push('*');
+  t.push(token)
+ }
  if(t.length>180)throw Error('Use at most 180 tokens per utility');
  function take(k){if(t[i++]!==k)throw Error('Expected '+k)}
+ function readArgument(){take(',');return read()}
  function read(m=0){
   let k=t[i++],a;
   if(!k)throw Error('Incomplete expression');
@@ -31,7 +38,14 @@ function parse(s){
    if(k==='ln')k='log';
    if(!['log','exp','sqrt','abs','min','max','where'].includes(k))throw Error('Unknown token '+k);
    take('(');a=[k,read()];
-   for(let j=1;j<({min:2,max:2,where:4}[k]||1);j++){take(',');a.push(read())}
+   if(k==='min'||k==='max'){
+    if(t[i]!==',')throw Error(k+' needs at least two expressions separated by commas.');
+    // Fold any additional operands into the same binary tree used by all solvers.
+    a.push(readArgument());
+    while(t[i]===',')a=[k,a,readArgument()];
+   }else if(k==='where'){
+    for(let j=0;j<3;j++)a.push(readArgument())
+   }
    take(')');if(k==='sqrt')a=['^',a[1],['c',Q(1,2)]]
   }
   while(i<t.length){
@@ -302,24 +316,39 @@ function candidate(R,wx,wy){
 if(typeof module!=='undefined')module.exports={certify,rat,str,exactStatus,checkLinear,parse,cover,interval,enclose,exp:exponential,log:logarithm,S,approx,candidate};
 // Exact vertical decomposition of the complement of a union of convex cells.
 // Each boundary is an affine y(x). Between consecutive events the order is fixed.
-function geometry(R){
+function geometry(R,edgesOnly=false){
  const {polys,X,Y}=R,events=new Map(),lines=new Map();
+ if(polys.length>45)return null;
  function event(x){if(sg(x)>=0&&cmp(x,X)<=0)events.set(str(x),x)}
  function line(m,b){let l={m,b};lines.set(str(m)+','+str(b),l);return l}
  event(Z);event(X);line(Z,Z);line(Z,Y);
- for(let g of polys)for(let {f} of g){
+ if(edgesOnly){
+  // Elimination can generate many redundant inequalities. For complex
+  // regions only the edges of the clipped polygons can change membership.
+  for(let g of polys){
+   const points=clippedVertices(g,X,Y);
+   points.forEach(([x,y],i)=>{
+    const [u,v]=points[(i+1)%points.length];
+    event(x);
+    if(cmp(u,x)){
+     const m=div(sub(v,y),sub(u,x));
+     line(m,sub(y,mul(m,x)))
+    }else if(points.length<=2)line(Z,y)
+   })
+  }
+ }else for(let g of polys)for(let {f} of g){
   let [a,b,,,c]=f;
   if(sg(b))line(div(neg(a),b),div(neg(c),b));
   else if(sg(a))event(div(neg(c),a))
  }
  let L=[...lines.values()],at=(l,x)=>add(mul(l.m,x),l.b);
- if(L.length>45||polys.length>45)return null;
+ if(L.length>45)return edgesOnly?null:geometry(R,true);
  for(let i=0;i<L.length;i++)for(let j=0;j<i;j++){
   let a=L[i],b=L[j];if(!cmp(a.m,b.m))continue;
   let x=div(sub(b.b,a.b),sub(a.m,b.m)),y=at(a,x);if(sg(y)>=0&&cmp(y,Y)<=0)event(x)
  }
  let V=[...events.values()].sort(cmp),shapes=[],area=Z;
- if(V.length*L.length*Math.max(1,polys.length)>30000)return null;
+ if(V.length*L.length*Math.max(1,polys.length)>30000)return edgesOnly?null:geometry(R,true);
  function slice(l,r){
   let x=div(add(l,r),Q(2)),lines=L.map(v=>[v,at(v,x)]).filter(([,y])=>sg(y)>=0&&cmp(y,Y)<=0).sort((a,b)=>cmp(a[1],b[1]));
   function record(u,v){
@@ -378,3 +407,68 @@ function coreRegion(R,wx,wy){
  return geometry({...R,polys})
 }
 if(typeof module!=='undefined')Object.assign(module.exports,{onSegment,coreRegion});
+
+// Clip the resource box by a branch's half-planes. A strict constraint
+// excludes the entire result only if it vanishes on every remaining vertex.
+// Otherwise a convex combination of the vertices satisfies every strict test.
+function clippedVertices(g,X,Y){
+ let vertices=[[Z,Z],[X,Z],[X,Y],[Z,Y]];
+ for(let {f} of g){
+  const d=vertices.map(([x,y])=>val(f,x,y));
+  if(d.every(v=>sg(v)>=0))continue;
+  const next=new Map(),append=p=>next.set(p.map(str).join(','),p);
+  for(let i=0;i<vertices.length;i++){
+   let j=(i+1)%vertices.length,a=vertices[i],b=vertices[j];
+   if(sg(d[i])>=0)append(a);
+   if(sg(d[i])*sg(d[j])<0){
+    const t=div(d[i],sub(d[i],d[j]));
+    append(sum(a,scale(diff(b,a),t)))
+   }
+  }
+  vertices=[...next.values()];
+  if(!vertices.length)return [];
+ }
+ if(g.some(({strict,f})=>strict&&!vertices.some(([x,y])=>sg(val(f,x,y))>0)))return [];
+ return vertices
+}
+
+// Contours and individually rational sets can be lines (or single points).
+// Decompose each convex branch exactly instead of sampling a grid, which
+// loses such sets when the selected utility falls between grid samples.
+function linearOverlay(R,x,y,mode){
+ if(R.kind!=='linear')return null;
+ const ref=R.current.find(s=>inside(s.g,x,y));
+ if(!ref)return null;
+ const ua=K(val(ref.a,x,y)),ub=K(val(ref.b,x,y)),shapes=[];
+ let area=Z;
+ for(let s of R.current){
+  let a=diff(s.a,ua),b=diff(s.b,ub),g=s.g.slice();
+  if(mode==='a'||mode==='b'){
+   const f=mode==='a'?a:b;
+   g.push(test(f),test(scale(f,N)))
+  }else if(mode==='improve'||mode==='ir'){
+   g.push(test(a),test(b));
+   if(mode==='improve')g.push(test(sum(a,b),true))
+  }else return null;
+  const points=clippedVertices(g,R.X,R.Y);
+  if(!points.length)continue;
+  const xs=[...new Map(points.map(([u])=>[str(u),u])).values()].sort(cmp);
+  const cuts=xs.map(u=>{
+   const ys=[];
+   points.forEach(([l,h],i)=>{
+    const [r,k]=points[(i+1)%points.length];
+    if(!cmp(u,l))ys.push(h);
+    else if(cmp(u,l)*cmp(u,r)<0)ys.push(add(h,mul(sub(k,h),div(sub(u,l),sub(r,l)))));
+   });
+   ys.sort(cmp);return [u,ys[0],ys.at(-1)]
+  });
+  if(cuts.length===1)cuts.push(cuts[0]);
+  for(let i=1;i<cuts.length;i++){
+   const [l,a,d]=cuts[i-1],[r,b,c]=cuts[i];
+   shapes.push([l,r,a,b,c,d]);
+   area=add(area,mul(sub(r,l),div(add(sub(d,a),sub(c,b)),Q(2))))
+  }
+ }
+ return {shapes,fraction:div(area,mul(R.X,R.Y))}
+}
+if(typeof module!=='undefined')module.exports.linearOverlay=linearOverlay;
